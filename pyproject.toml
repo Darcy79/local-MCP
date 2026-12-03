@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-agent-bridge"
+version = "0.2.0"
+description = "本地会话话题、任务交接和证据检索 MCP"
+requires-python = ">=3.14"
+dependencies = ["mcp>=1.28,<2", "pydantic>=2.11,<3"]
+
+[project.scripts]
+agent-bridge = "bridge:main"
+agent-bridge-snapshot = "bridge_snapshot:main"
+
+[tool.setuptools]
+py-modules = ["bridge", "bridge_store", "bridge_service", "bridge_source", "bridge_locator", "bridge_snapshot"]

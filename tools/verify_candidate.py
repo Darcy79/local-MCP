@@ -1,0 +1,168 @@
+"""Run the release rehearsal in temporary databases, without configuring desktop apps."""
+
+import argparse
+import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager, closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from bridge_snapshot import capture, verify
+from bridge_service import Bridge
+
+
+def interpreter(code):
+    if code == ROOT:
+        return sys.executable
+    for relative in (".venv/Scripts/python.exe", ".venv/bin/python"):
+        candidate = code / relative
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+@asynccontextmanager
+async def client(code, author, data, sources):
+    args = [str(code / "bridge.py"), "--author", author, "--data-dir", str(data)]
+    for source in sources:
+        args += ["--source-root", str(source)]
+    params = StdioServerParameters(command=interpreter(code), args=args, cwd=str(data.parent),
+                                   env={"PYTHONDONTWRITEBYTECODE": "1"})
+    async with stdio_client(params) as (rx, tx), ClientSession(rx, tx) as session:
+        await session.initialize()
+        yield session
+
+
+async def call(client_session, name, **args):
+    result = await client_session.call_tool(name, args)
+    assert not result.isError, result.content
+    return result.structuredContent
+
+
+async def check_competing_writes(codex, dsh):
+    task = {"project": "example", "task": "concurrency"}
+    params = dict(**task, topics=["决定"], handoff={"doing": "协作", "decisions": [],
+                  "tried": [], "next_steps": [], "unverified": []}, expected_revision=0)
+    sessions = [codex, dsh]
+    args = [dict(**params, session=name, request_id=name) for name in ("codex-try", "dsh-try")]
+    results = await asyncio.gather(*(client.call_tool("save", fields)
+                                     for client, fields in zip(sessions, args)))
+    assert sorted(bool(r.isError) for r in results) == [False, True]
+    winner = next(i for i, result in enumerate(results) if not result.isError)
+    replay = await call(sessions[winner], "save", **args[winner])
+    assert replay["replayed"] and replay["record_id"] == results[winner].structuredContent["record_id"]
+    view = await call(sessions[1 - winner], "load", **task)
+    assert view["revision"] == 1 and len(view["recent_topics"]) == 1
+
+
+async def rehearse(temp, baseline):
+    active, archive = temp / "sessions", temp / "archived_sessions"
+    active.mkdir()
+    archive.mkdir()
+    roots = [active, archive]
+    data = temp / "data"
+    target = {"project": "example", "task": "review"}
+    label = "old-window"
+    path = active / "rollout-release-example.jsonl"
+    header = {"type": "session_meta", "payload": {"id": "release-example"}}
+    message = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                     "content": "保留原因码"}}
+    path.write_text("\n".join(json.dumps(i) for i in [header, message]) + "\n", encoding="utf-8")
+    card = {"doing": "核对样本", "decisions": [], "tried": [], "unverified": [], "next_steps": []}
+    async with client(baseline or ROOT, "codex", data, roots) as first:
+        res = await call(first, "save", **target, session=label, topics=["初次交接"],
+                         handoff=card, through=2, source_ref=str(path), expected_revision=0)
+        assert res["revision"] == 1
+    with closing(sqlite3.connect(data / "bridge.sqlite3")) as src:
+        with closing(sqlite3.connect(temp / "before.sqlite3")) as dst:
+            src.backup(dst)
+    relocated = archive / path.name
+    path.rename(relocated)
+    async with AsyncExitStack() as stack:
+        codex = await stack.enter_async_context(client(ROOT, "codex", data, roots))
+        dsh = await stack.enter_async_context(client(ROOT, "dsh", data, roots))
+        await check_competing_writes(codex, dsh)
+        assert {t.name for t in (await dsh.list_tools()).tools} == {"save", "find", "load"}
+        state = await call(dsh, "load", **target)
+        assert state["handoff"] == card and state["source_checks"][0]["status"] == "available"
+        hit = await call(dsh, "find", **target, session=label, query="原因码")
+        assert hit["source_page"]["records"][0]["line"] == 2
+        await call(dsh, "save", **target, session="review-window", topics=["复核完成"])
+        state = await call(codex, "load", **target)
+        assert state["freshness"]["status"] == "review_needed"
+        assert state["recent_topics"][0]["author"] == "dsh"
+        await call(codex, "save", **target, session=label, topics=["复核已阅"])
+        first_page = await call(dsh, "find", **target, query="复核", limit=1)
+        assert first_page["more"] and first_page["matches"][0]["author"] == "codex"
+        next_page = await call(dsh, "find", **target, query="复核", limit=1,
+                               before_record_id=first_page["next_before_record_id"])
+        assert not next_page["more"] and next_page["matches"][0]["author"] == "dsh"
+        m = capture(Bridge(data, roots), "example", "review", label)
+        relocated.unlink()
+        verify(data, m["snapshot_id"])
+        hit = await call(codex, "find", **target, session=label, snapshot_id=m["snapshot_id"],
+                         query="原因码")
+        assert hit["source_page"]["status"] == "snapshot" and hit["source_page"]["records"][0]["line"] == 2
+    # Restore a pre-upgrade backup into a fresh database and open with the original program.
+    rollback = temp / "rollback"
+    rollback.mkdir()
+    (temp / "before.sqlite3").replace(rollback / "bridge.sqlite3")
+    async with client(baseline or ROOT, "codex", rollback, roots) as session:
+        state = await call(session, "load", **target)
+        assert state["revision"] == 1 and state["handoff"] == card
+
+
+def benchmark(code, repeats):
+    command = [interpreter(code), str(ROOT / "tools" / "bench_bridge.py"),
+               "--implementation", str(code), "--repeats", str(repeats)]
+    output = subprocess.check_output(command, text=True, env={**os.environ, "PYTHONUTF8": "1"})
+    return {r["format"]: r for r in map(json.loads, output.splitlines())}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--baseline", type=Path, help="旧版本的源码或稳定版目录，只运行程序，另用临时库")
+    p.add_argument("--perf", action="store_true", help="增加相同夹具的性能对照")
+    p.add_argument("--repeats", type=int, default=5)
+    args = p.parse_args()
+    if args.repeats < 1:
+        p.error("--repeats must be positive")
+    baseline = args.baseline.resolve() if args.baseline else None
+    if baseline and not (baseline / "bridge.py").is_file():
+        p.error("baseline requires bridge.py")
+    if baseline == ROOT:
+        p.error("use a separate checkout of the previous release for --baseline")
+    if not __debug__ or os.environ.get("PYTHONOPTIMIZE"):
+        p.error("run without Python assertion optimization")
+    subprocess.run([sys.executable, "-m", "unittest", "discover", "-v"], cwd=ROOT, check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        asyncio.run(asyncio.wait_for(rehearse(Path(tmp), baseline), timeout=120))
+    print("PASS: stdio exchange, archive lookup, stale-card signal, snapshot lookup and backup restore", flush=True)
+    if baseline:
+        print(f"Compatibility baseline: {baseline} (Python: {interpreter(baseline)})", flush=True)
+    else:
+        print("Candidate-only rehearsal. Cross-version compatibility and performance comparison require --baseline.", flush=True)
+    if args.perf:
+        reference = benchmark(baseline, args.repeats) if baseline else {}
+        current = benchmark(ROOT, args.repeats)
+        print(json.dumps({"baseline": reference, "candidate": current}, indent=2))
+        for fmt, old in reference.items():
+            for key, allowance in (("warm_load", 3), ("append_note", 3), ("warm_full_miss", 30)):
+                budget = old[key]["wall_median_ms"] * 1.25 + allowance
+                if current[fmt][key]["wall_median_ms"] > budget:
+                    raise SystemExit(f"Performance review required: {fmt} {key} exceeded {budget:.2f} ms")
+    print("PASS: candidate rehearsal complete")
+
+
+if __name__ == "__main__":
+    main()
