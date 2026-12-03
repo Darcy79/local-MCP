@@ -52,7 +52,9 @@
 
 ## 安装和接入
 
-准备好 Python 3.14 和 uv 后，在包含 `pyproject.toml` 的仓库目录运行 `uv sync --frozen --no-install-project`。首次启动用 `--data-dir` 指定可写的数据目录，两个客户端和快照命令沿用同一个值。省略该参数时，程序仅在模块旁已有 `data/bridge.sqlite3` 时复用该库。维护稳定版时，可将开发和运行分别放在独立的检出目录。[开发版与稳定版验收](版本验收.md)
+准备好 Python 3.14 和 uv 后，在包含 `pyproject.toml` 的仓库目录运行 `uv sync --frozen --no-install-project`。仓库根目录的 `bridge.py` 启动 MCP 服务，`bridge_snapshot.py` 提供原文快照命令。两个入口共用同一版本的 `agent_bridge/` 实现包。
+
+首次启动用 `--data-dir` 指定可写的数据目录，两个客户端和快照命令沿用同一个值。省略该参数时，程序会检查根目录启动脚本旁的 `data/bridge.sqlite3`，找到已有库时复用它。维护稳定版时，可将开发和运行分别放在独立的检出目录。[开发版与稳定版验收](docs/版本验收.md)
 
 下方两份配置都使用占位符，保存配置前替换为实际的**绝对路径**。
 
@@ -118,4 +120,4 @@ uv run --no-sync python bridge_snapshot.py --data-dir "<DATA_DIR>" verify "上�
 
 把示例里的占位符换成实际值。命令会输出快照编号、原文件字节数和 SHA-256。记下编号，随后在新窗口说“用 bridge.find 在该项目、任务和会话中，以这个 snapshot_id 查这句原话”。平时查询只检查清单、文件大小和会话身份，需要核验整份内容时运行 `verify`。快照保留原始编码和压缩，也会保留工具输出等敏感内容。备份交接记忆时，将数据库备份与 `data/snapshots/` 一起保存。目录 `data/`、`backups/` 已列入项目的 Git 忽略规则。
 
-开发目录可以随时运行隔离验收，不需要正在工作的 Codex 或 DSH 退出。命令、比较口径和实际客户端验证步骤见[版本验收](版本验收.md)。
+开发目录可以随时运行隔离验收，不需要正在工作的 Codex 或 DSH 退出。命令、比较口径和实际客户端验证步骤见[版本验收](docs/版本验收.md)。

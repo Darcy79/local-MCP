@@ -10,8 +10,9 @@ requires-python = ">=3.14"
 dependencies = ["mcp>=1.28,<2", "pydantic>=2.11,<3"]
 
 [project.scripts]
-agent-bridge = "bridge:main"
-agent-bridge-snapshot = "bridge_snapshot:main"
+agent-bridge = "agent_bridge.server:main"
+agent-bridge-snapshot = "agent_bridge.snapshot:main"
 
 [tool.setuptools]
-py-modules = ["bridge", "bridge_store", "bridge_service", "bridge_source", "bridge_locator", "bridge_snapshot"]
+packages = ["agent_bridge"]
+py-modules = ["bridge", "bridge_snapshot"]

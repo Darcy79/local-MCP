@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 
-from bridge_service import Bridge
+from agent_bridge.service import Bridge
 
 
 class RecordPagingTests(unittest.TestCase):

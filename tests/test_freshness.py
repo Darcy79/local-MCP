@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bridge_service import Bridge
+from agent_bridge.service import Bridge
 
 
 class FreshnessTests(unittest.TestCase):

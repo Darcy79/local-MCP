@@ -17,8 +17,8 @@ from mcp.client.stdio import stdio_client
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from bridge_snapshot import capture, verify
-from bridge_service import Bridge
+from agent_bridge.service import Bridge
+from agent_bridge.snapshot import capture, verify
 
 
 def interpreter(code):
@@ -144,7 +144,8 @@ def main():
         p.error("use a separate checkout of the previous release for --baseline")
     if not __debug__ or os.environ.get("PYTHONOPTIMIZE"):
         p.error("run without Python assertion optimization")
-    subprocess.run([sys.executable, "-m", "unittest", "discover", "-v"], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-v"],
+                   cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(asyncio.wait_for(rehearse(Path(tmp), baseline), timeout=120))
     print("PASS: stdio exchange, archive lookup, stale-card signal, snapshot lookup and backup restore", flush=True)

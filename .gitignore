@@ -5,8 +5,6 @@ __pycache__/
 /data/
 /backups/
 snapshots/
-# 本机维护用的架构书与架构图（含本机路径与内部评测）
-/项目架构/
 .env
 .env.*
 !.env.example

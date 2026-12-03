@@ -29,8 +29,16 @@ def main():
     if args.rows < 1 or args.repeats < 1:
         parser.error("rows and repeats must be positive")
     sys.dont_write_bytecode = True
-    sys.path.insert(0, str(args.implementation.resolve()))
-    from bridge_service import Bridge
+    implementation = args.implementation.resolve()
+    sys.path.insert(0, str(implementation))
+    if (implementation / "agent_bridge" / "__init__.py").is_file():
+        from agent_bridge import service
+    elif (implementation / "bridge_service.py").is_file():
+        import bridge_service as service
+    else:
+        parser.error("--implementation must contain the Bridge service")
+    if not Path(service.__file__).resolve().is_relative_to(implementation):
+        parser.error("loaded service is outside the selected implementation")
 
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -44,7 +52,7 @@ def main():
         compressed = root / "session.jsonl.zst"
         compressed.write_bytes(zstd.compress(raw.read_bytes()))
         for path in (raw, compressed):
-            store = Bridge(root / ("db" + path.suffix), [root])
+            store = service.Bridge(root / ("db" + path.suffix), [root])
             store.save("bench", "task", "s", topics=["topic"], source_ref=str(path),
                        through=args.rows + 1,
                        handoff={"doing": "bench", "decisions": [], "tried": [], "next_steps": []},

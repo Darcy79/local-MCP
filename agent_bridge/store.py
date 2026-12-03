@@ -13,7 +13,7 @@ from pathlib import Path
 
 def existing_data_dir():
     """Reuse a deployed database next to the program when no location is specified."""
-    directory = Path(__file__).resolve().parent / "data"
+    directory = Path(__file__).resolve().parents[1] / "data"
     return directory if (directory / "bridge.sqlite3").is_file() else None
 
 

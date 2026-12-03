@@ -3,9 +3,9 @@
 from pathlib import Path
 from threading import Lock
 
-from bridge_locator import LocationError, SourceLocator
-from bridge_source import SourceIdentityChanged, read_source, source_identity
-from bridge_store import Store
+from .locator import LocationError, SourceLocator
+from .source import SourceIdentityChanged, read_source, source_identity
+from .store import Store
 
 
 def _card_source_state(card, check):
@@ -201,7 +201,7 @@ class Bridge:
             return self.store.find(project, query, task=task, session=session, limit=limit,
                                    before_record_id=before_record_id)
         if snapshot_id is not None:
-            from bridge_snapshot import read_snapshot
+            from .snapshot import read_snapshot
             if not task or not session or type(limit) is not int or not 1 <= limit <= 50:
                 raise ValueError("读取快照需要指定任务、会话及 1 到 50 的 limit")
             page = read_snapshot(self.store.path.parent, snapshot_id, project=project,

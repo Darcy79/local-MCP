@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-import bridge_source
-from bridge_source import (
+from agent_bridge import source
+from agent_bridge.source import (
     SourceFormatError, SourceHeaderTooLarge, SourceIdentityChanged, read_source, source_identity,
 )
 
@@ -43,7 +43,7 @@ class SourcePagingTests(unittest.TestCase):
                 self.assertEqual(first["records"], [])
                 self.assertTrue(first["has_more"])
                 self.assertEqual(first["through"], 1001)
-                with patch.object(bridge_source, "_read_line", wraps=bridge_source._read_line) as reads:
+                with patch.object(source, "_read_line", wraps=source._read_line) as reads:
                     second = read_source(path, after=first["through"], limit=1)
                 self.assertEqual(reads.call_count, 1)
                 self.assertEqual(second["records"][0]["text"], "one")
@@ -99,7 +99,7 @@ class SourcePagingTests(unittest.TestCase):
             source_identity(path, max_bytes=len(meta) - 1)
         for after in range(300):
             read_source(path, after=after, limit=1)
-        self.assertLessEqual(len(bridge_source._offsets), bridge_source._MAX_CURSOR_OFFSETS)
+        self.assertLessEqual(len(source._offsets), source._MAX_CURSOR_OFFSETS)
         path.write_bytes(b"{bad}\n")
         with self.assertRaises(SourceFormatError) as failure:
             source_identity(path)

@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 
-from bridge_source import SourceFormatError, SourceHeaderTooLarge, source_identity
+from .source import SourceFormatError, SourceHeaderTooLarge, source_identity
 
 
 _MAX_ENTRIES = 12_000

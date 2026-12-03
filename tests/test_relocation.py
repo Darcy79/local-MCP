@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from compression import zstd
 
-from bridge_service import Bridge
-from bridge_source import source_identity
+from agent_bridge.service import Bridge
+from agent_bridge.source import source_identity
 
 
 def transcript(path, native_id="id-123", text="记住缺数原因"):
@@ -118,7 +118,7 @@ class RelocationTests(unittest.TestCase):
     def test_exhausted_search_refuses_a_partial_match(self):
         self.old.rename(self.new)
         transcript(self.archived / "more.jsonl", native_id="other")
-        with patch("bridge_locator._MAX_FILES", 1):
+        with patch("agent_bridge.locator._MAX_FILES", 1):
             self.assertEqual(self.page()["reason"], "search_limit")
         self.assertFalse(self.ledger())
 
@@ -132,7 +132,7 @@ class RelocationTests(unittest.TestCase):
                 raise PermissionError("unreadable header")
             return source_identity(path, **kwargs)
 
-        with patch("bridge_locator.source_identity", side_effect=read_header):
+        with patch("agent_bridge.locator.source_identity", side_effect=read_header):
             self.assertEqual(self.page()["reason"], "search_incomplete")
         self.assertFalse(self.ledger())
 
@@ -140,7 +140,7 @@ class RelocationTests(unittest.TestCase):
         self.old.rename(self.new)
         invalid = self.archived / "other.jsonl"
         invalid.write_bytes(b"X" * 100 + b"\n")
-        with patch("bridge_locator._MAX_HEADER_BYTES", 110):
+        with patch("agent_bridge.locator._MAX_HEADER_BYTES", 110):
             self.assertEqual(self.page()["reason"], "search_limit")
         self.assertFalse(self.ledger())
 

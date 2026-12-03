@@ -5,8 +5,8 @@ import shutil
 import tempfile
 import unittest
 
-from bridge_service import Bridge
-from bridge_snapshot import capture, verify
+from agent_bridge.service import Bridge
+from agent_bridge.snapshot import capture, verify
 
 
 class SnapshotTests(unittest.TestCase):

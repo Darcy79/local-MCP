@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bridge_service import Bridge
+from agent_bridge.service import Bridge
 
 
 def append(path, row):
