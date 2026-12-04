@@ -1,11 +1,13 @@
 """Connect task records to explicitly bound, local conversation sources."""
 
+from functools import cached_property
 from pathlib import Path
 from threading import Lock
 
 from .locator import LocationError, SourceLocator
 from .source import SourceIdentityChanged, read_source, source_identity
 from .store import Store
+from .titles import TitleLookupError, norm_title
 
 
 def _card_source_state(card, check):
@@ -81,6 +83,80 @@ class Bridge:
         if not path.name.lower().endswith((".jsonl", ".jsonl.zstd", ".jsonl.zst")):
             raise ValueError("来源需要是受支持的会话 JSONL 或 JSONL.ZSTD 文件")
         return path
+
+    @cached_property
+    def _title_catalogs(self):
+        from .codex_titles import CodexTitles
+        from .dsh_titles import DshTitles
+        return {"codex": CodexTitles(self.source_roots), "dsh": DshTitles(self.source_roots)}
+
+    def read_chat(self, title, *, harness=None, session_id=None, query="", after=0, limit=10,
+                  candidate_offset=0):
+        if not isinstance(title, str) or not norm_title(title) or len(title) > 2000:
+            raise ValueError("请提供完整侧边栏标题，最多 2000 字符")
+        if harness is not None and harness not in self._title_catalogs:
+            raise ValueError("不支持的聊天客户端")
+        if session_id is not None and (not isinstance(session_id, str) or not 1 <= len(session_id) <= 256):
+            raise ValueError("session_id 应为候选列表中的原生会话 ID")
+        if not isinstance(query, str) or len(query) > 2000:
+            raise ValueError("query 最多 2000 字符")
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("limit 需要在 1 到 50 之间")
+        if any(type(n) is not int or n < 0 for n in (after, candidate_offset)):
+            raise ValueError("after 和 candidate_offset 需要为非负整数")
+
+        matches = []
+        errors = {}
+        for name, catalog in self._title_catalogs.items():
+            if harness is not None and name != harness:
+                continue
+            try:
+                matches.extend(chat for chat in catalog.lookup(title)
+                               if session_id is None or chat.session_id == session_id)
+            except TitleLookupError as exc:
+                errors[name] = str(exc)
+        if errors:
+            return {"status": "incomplete", "errors": errors}
+        if not matches:
+            return {"status": "not_found"}
+        if len(matches) > 1:
+            if len({(chat.harness, chat.session_id) for chat in matches}) == 1:
+                return {"status": "unavailable", "reason": "duplicate_native_id"}
+            matches.sort(key=lambda chat: (chat.harness, chat.session_id))
+            end = candidate_offset + 20
+            return {"status": "ambiguous", "candidate_count": len(matches),
+                    "candidates": [chat.metadata() for chat in matches[candidate_offset:end]],
+                    "next_candidate_offset": end if end < len(matches) else None}
+
+        return self._read_title_match(matches[0], query=query, after=after, limit=limit)
+
+    def _read_title_match(self, chat, *, query, after, limit):
+        result = {"chat": chat.metadata()}
+
+        def read(path):
+            path = self._source_path(path)
+            if chat.roots and not any(path.is_relative_to(root) for root in chat.roots):
+                raise ValueError("来源超出此标题索引对应的会话目录")
+            return read_source(path, after=after, query=query or None, limit=limit,
+                               expected_session=chat.session_id,
+                               expected_format={"codex": "codex", "dsh": "dsh-v4"}[chat.harness])
+
+        try:
+            if chat.path is not None:
+                try:
+                    return {**result, "status": "found", "source_page": read(chat.path)}
+                except (FileNotFoundError, SourceIdentityChanged):
+                    pass  # An indexed path can be stale after an archive or move.
+            if chat.harness != "codex":
+                return {**result, "status": "unavailable", "reason": "source_changed"}
+            page = read(self._title_catalogs["codex"].locate(chat))
+        except LocationError as exc:
+            return {**result, "status": "unavailable", "reason": exc.reason}
+        except OSError:
+            return {**result, "status": "unavailable", "reason": "source_unreadable"}
+        except ValueError as exc:
+            return {**result, "status": "unavailable", "detail": str(exc)}
+        return {**result, "status": "found", "source_page": page}
 
     def save(self, project, task, session, *, topics, handoff=None, evidence=None,
              source_ref=None, through=None, expected_revision=None, author="unknown",

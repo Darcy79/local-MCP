@@ -243,7 +243,8 @@ def _codex_record(row):
     return None
 
 
-def read_source(path, *, after=0, query=None, limit=20, max_chars=1200, expected_session=None):
+def read_source(path, *, after=0, query=None, limit=20, max_chars=1200, expected_session=None,
+                expected_format=None):
     """Read one bounded page, optionally filtering for a literal substring."""
     if type(after) is not int or after < 0:
         raise ValueError("after 需要为非负行号")
@@ -259,6 +260,8 @@ def read_source(path, *, after=0, query=None, limit=20, max_chars=1200, expected
     path = Path(path)
     with _open_stream(path) as stream:
         source_format, session, position = _read_header(stream, _MAX_LINE)
+        if expected_format is not None and source_format != expected_format:
+            raise SourceIdentityChanged("此文件的会话格式与所选客户端不符")
         if expected_session is not None and session != expected_session:
             raise SourceIdentityChanged("此路径的会话标识已变化，请检查来源文件")
         # load() and a first-record probe often request a single row from the

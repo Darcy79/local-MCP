@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from compression import zstd
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 import json
 import os
@@ -65,11 +66,61 @@ async def check_competing_writes(codex, dsh):
     assert view["revision"] == 1 and len(view["recent_topics"]) == 1
 
 
+async def check_title_reading(codex, dsh, dsh_root, codex_root, data):
+    title = "导入复核会议"
+    dsh_id = "00000000-0000-4000-8000-000000000001"
+    codex_id = "00000000-0000-4000-8000-000000000002"
+    dsh_message = "本次抽查两行样本"
+    codex_message = "第二次抽查改为三行"
+    directory = dsh_root / "demo" / dsh_id
+    directory.mkdir(parents=True)
+    rows = [
+        {"type": "session", "version": 4, "id": dsh_id},
+        {"type": "turn/start", "data": {}},
+        {"type": "session/title", "data": {"title": title, "source": {"kind": "user"}, "messageSeqs": []}},
+        {"type": "user/message", "data": {"content": dsh_message}},
+    ]
+    with zstd.open(directory / "session.v4.jsonl.zstd", "wt", encoding="utf-8") as out:
+        for row in rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    counts = "SELECT (SELECT count(*) FROM records), (SELECT count(*) FROM bindings)"
+    with closing(sqlite3.connect(data / "bridge.sqlite3")) as db:
+        before = db.execute(counts).fetchone()
+        only = await call(codex, "read_chat", title=title)
+        assert only["status"] == "found" and only["source_page"]["source_session"] == dsh_id
+        record = only["source_page"]["records"][0]
+        assert (record["line"], record["role"], record["text"]) == (4, "user", dsh_message)
+
+        path = codex_root / "sessions" / f"rollout-2025-01-01T00-00-00-{codex_id}.jsonl"
+        rows = [
+            {"type": "session_meta", "payload": {"id": codex_id}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": codex_message}},
+        ]
+        path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        index_row = {"id": codex_id, "thread_name": title, "updated_at": "2025-01-01T00:00:00Z"}
+        (codex_root / "session_index.jsonl").write_text(json.dumps(index_row) + "\n", encoding="utf-8")
+        duplicate = await call(codex, "read_chat", title=title)
+        assert duplicate["status"] == "ambiguous" and "source_page" not in duplicate
+        response_text = json.dumps(duplicate, ensure_ascii=False)
+        assert dsh_message not in response_text and codex_message not in response_text
+        choices = {(c["harness"], c["session_id"]) for c in duplicate["candidates"]}
+        assert choices == {("codex", codex_id), ("dsh", dsh_id)}
+        selected = await call(dsh, "read_chat", title=title, harness="codex", session_id=codex_id)
+        assert selected["status"] == "found" and selected["source_page"]["source_session"] == codex_id
+        record = selected["source_page"]["records"][0]
+        assert (record["line"], record["role"], record["text"]) == (2, "user", codex_message)
+        assert db.execute(counts).fetchone() == before
+
+
 async def rehearse(temp, baseline):
-    active, archive = temp / "sessions", temp / "archived_sessions"
-    active.mkdir()
+    codex_root = temp / ".codex"
+    active, archive = codex_root / "sessions", codex_root / "archived_sessions"
+    dsh_root = temp / ".dsh" / "sessions"
+    active.mkdir(parents=True)
     archive.mkdir()
-    roots = [active, archive]
+    dsh_root.mkdir(parents=True)
+    roots = [active, archive, dsh_root]
     data = temp / "data"
     target = {"project": "example", "task": "review"}
     label = "old-window"
@@ -92,7 +143,8 @@ async def rehearse(temp, baseline):
         codex = await stack.enter_async_context(client(ROOT, "codex", data, roots))
         dsh = await stack.enter_async_context(client(ROOT, "dsh", data, roots))
         await check_competing_writes(codex, dsh)
-        assert {t.name for t in (await dsh.list_tools()).tools} == {"save", "find", "load"}
+        assert {t.name for t in (await dsh.list_tools()).tools} == {"save", "find", "load", "read_chat"}
+        await check_title_reading(codex, dsh, dsh_root, codex_root, data)
         state = await call(dsh, "load", **target)
         assert state["handoff"] == card and state["source_checks"][0]["status"] == "available"
         hit = await call(dsh, "find", **target, session=label, query="原因码")
@@ -148,7 +200,8 @@ def main():
                    cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(asyncio.wait_for(rehearse(Path(tmp), baseline), timeout=120))
-    print("PASS: stdio exchange, archive lookup, stale-card signal, snapshot lookup and backup restore", flush=True)
+    print("PASS: stdio exchange, unbound chat title lookup, archive lookup, stale-card signal, "
+          "snapshot lookup and backup restore", flush=True)
     if baseline:
         print(f"Compatibility baseline: {baseline} (Python: {interpreter(baseline)})", flush=True)
     else:
