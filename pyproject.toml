@@ -16,3 +16,6 @@ agent-bridge-snapshot = "agent_bridge.snapshot:main"
 [tool.setuptools]
 packages = ["agent_bridge"]
 py-modules = ["bridge", "bridge_snapshot"]
+
+[tool.setuptools.package-data]
+agent_bridge = ["gemini_window.ps1"]

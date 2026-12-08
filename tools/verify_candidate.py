@@ -33,10 +33,12 @@ def interpreter(code):
 
 
 @asynccontextmanager
-async def client(code, author, data, sources):
+async def client(code, author, data, sources, *, gemini_saved_only=False):
     args = [str(code / "bridge.py"), "--author", author, "--data-dir", str(data)]
     for source in sources:
         args += ["--source-root", str(source)]
+    if gemini_saved_only:
+        args.append("--gemini-saved-only")
     params = StdioServerParameters(command=interpreter(code), args=args, cwd=str(data.parent),
                                    env={"PYTHONDONTWRITEBYTECODE": "1"})
     async with stdio_client(params) as (rx, tx), ClientSession(rx, tx) as session:
@@ -113,6 +115,44 @@ async def check_title_reading(codex, dsh, dsh_root, codex_root, data):
         assert db.execute(counts).fetchone() == before
 
 
+async def check_gemini_reading(codex, dsh, data):
+    title, native = "界面评审样本", "a12345"
+    prompt = "检查图例间距"
+    keyword = "等宽数字"
+    answer = "保持刻度对齐。" * 240 + keyword
+    payload = {"format": "gemini-chat-v1", "scope": "loaded_messages",
+               "title": title, "session_id": native,
+               "messages": [{"role": "user", "text": prompt}, {"role": "assistant", "text": answer}]}
+    directory = data / "gemini-chats"
+    directory.mkdir(exist_ok=True)
+    (directory / f"{native}.gemini.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    params = {"harness": "gemini", "title": title, "limit": 1}
+    assert (await call(codex, "read_chat", title=title))["status"] == "not_found"
+    first = await call(codex, "read_chat", **params)
+    assert first["status"] == "found" and first["chat"]["session_id"] == native
+    page = first["source_page"]
+    assert page["has_more"] and page["source_session"] == native
+    assert (page["origin"], page["scope"]) == ("saved_copy", "loaded_messages")
+    user, = page["records"]
+    assert (user["role"], user["text"]) == ("user", prompt)
+
+    parts = []
+    for _ in range((len(answer) + 1199) // 1200):
+        cursor = page["through"]
+        selected = await call(dsh, "read_chat", **params, session_id=native, after=cursor)
+        page = selected["source_page"]
+        assert page["through"] > cursor
+        record, = page["records"]
+        assert record["role"] == "assistant" and 0 < len(record["text"]) <= 1200
+        parts.append(record["text"])
+    assert not page["has_more"] and "".join(parts) == answer
+    match = await call(codex, "read_chat", **params, query=keyword)
+    record, = match["source_page"]["records"]
+    assert record["role"] == "assistant" and keyword in record["text"]
+    missing = await call(codex, "read_chat", harness="gemini", title=title + "（无副本）")
+    assert missing["status"] == "not_found" and "source_page" not in missing
+
+
 async def rehearse(temp, baseline):
     codex_root = temp / ".codex"
     active, archive = codex_root / "sessions", codex_root / "archived_sessions"
@@ -140,11 +180,12 @@ async def rehearse(temp, baseline):
     relocated = archive / path.name
     path.rename(relocated)
     async with AsyncExitStack() as stack:
-        codex = await stack.enter_async_context(client(ROOT, "codex", data, roots))
-        dsh = await stack.enter_async_context(client(ROOT, "dsh", data, roots))
+        codex = await stack.enter_async_context(client(ROOT, "codex", data, roots, gemini_saved_only=True))
+        dsh = await stack.enter_async_context(client(ROOT, "dsh", data, roots, gemini_saved_only=True))
         await check_competing_writes(codex, dsh)
         assert {t.name for t in (await dsh.list_tools()).tools} == {"save", "find", "load", "read_chat"}
         await check_title_reading(codex, dsh, dsh_root, codex_root, data)
+        await check_gemini_reading(codex, dsh, data)
         state = await call(dsh, "load", **target)
         assert state["handoff"] == card and state["source_checks"][0]["status"] == "available"
         hit = await call(dsh, "find", **target, session=label, query="原因码")
@@ -200,7 +241,8 @@ def main():
                    cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(asyncio.wait_for(rehearse(Path(tmp), baseline), timeout=120))
-    print("PASS: stdio exchange, unbound chat title lookup, archive lookup, stale-card signal, "
+    print("PASS: stdio exchange, unbound chat title lookup, offline Gemini transcript paging, "
+          "archive lookup, stale-card signal, "
           "snapshot lookup and backup restore", flush=True)
     if baseline:
         print(f"Compatibility baseline: {baseline} (Python: {interpreter(baseline)})", flush=True)

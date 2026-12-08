@@ -57,7 +57,7 @@ def _handoff_freshness(result, checks):
 
 
 class Bridge:
-    def __init__(self, data_dir, source_roots=None):
+    def __init__(self, data_dir, source_roots=None, *, gemini_roots=None, gemini_saved_only=False):
         home = Path.home()
         if source_roots is None:
             source_roots = [
@@ -68,6 +68,8 @@ class Bridge:
         self.source_roots = tuple(Path(root).expanduser().resolve() for root in source_roots)
         self.locator = SourceLocator(self.source_roots, self._source_path)
         self.store = Store(data_dir)
+        self.gemini_roots = tuple(Path(root).expanduser().resolve() for root in (gemini_roots or ()))
+        self.gemini_saved_only = gemini_saved_only
         self._check_cache = {}
         self._check_lock = Lock()
 
@@ -90,12 +92,19 @@ class Bridge:
         from .dsh_titles import DshTitles
         return {"codex": CodexTitles(self.source_roots), "dsh": DshTitles(self.source_roots)}
 
+    @cached_property
+    def _gemini_titles(self):
+        from .gemini_titles import GeminiTitles
+        return GeminiTitles(self.store.path.parent, roots=self.gemini_roots, saved_only=self.gemini_saved_only)
+
     def read_chat(self, title, *, harness=None, session_id=None, query="", after=0, limit=10,
-                  candidate_offset=0):
+                  candidate_offset=0, keep_copy=False):
         if not isinstance(title, str) or not norm_title(title) or len(title) > 2000:
             raise ValueError("请提供完整侧边栏标题，最多 2000 字符")
-        if harness is not None and harness not in self._title_catalogs:
+        if harness not in (None, "codex", "dsh", "gemini"):
             raise ValueError("不支持的聊天客户端")
+        if type(keep_copy) is not bool or (keep_copy and harness != "gemini"):
+            raise ValueError("keep_copy 仅适用于明确选择 Gemini 的读取")
         if session_id is not None and (not isinstance(session_id, str) or not 1 <= len(session_id) <= 256):
             raise ValueError("session_id 应为候选列表中的原生会话 ID")
         if not isinstance(query, str) or len(query) > 2000:
@@ -107,7 +116,8 @@ class Bridge:
 
         matches = []
         errors = {}
-        for name, catalog in self._title_catalogs.items():
+        catalogs = {"gemini": self._gemini_titles} if harness == "gemini" else self._title_catalogs
+        for name, catalog in catalogs.items():
             if harness is not None and name != harness:
                 continue
             try:
@@ -118,6 +128,10 @@ class Bridge:
         if errors:
             return {"status": "incomplete", "errors": errors}
         if not matches:
+            if harness == "gemini":
+                hint = ("请核对已保存副本的标题或会话标识。" if self.gemini_saved_only else
+                        "请在 Gemini 桌面端打开目标对话，或使用已保存副本的标题。")
+                return {"status": "not_found", "hint": hint}
             return {"status": "not_found"}
         if len(matches) > 1:
             if len({(chat.harness, chat.session_id) for chat in matches}) == 1:
@@ -128,9 +142,9 @@ class Bridge:
                     "candidates": [chat.metadata() for chat in matches[candidate_offset:end]],
                     "next_candidate_offset": end if end < len(matches) else None}
 
-        return self._read_title_match(matches[0], query=query, after=after, limit=limit)
+        return self._read_title_match(matches[0], query=query, after=after, limit=limit, keep_copy=keep_copy)
 
-    def _read_title_match(self, chat, *, query, after, limit):
+    def _read_title_match(self, chat, *, query, after, limit, keep_copy):
         result = {"chat": chat.metadata()}
 
         def read(path):
@@ -142,6 +156,10 @@ class Bridge:
                                expected_format={"codex": "codex", "dsh": "dsh-v4"}[chat.harness])
 
         try:
+            if chat.harness == "gemini":
+                page = self._gemini_titles.read(chat, query=query, after=after, limit=limit,
+                                               keep_copy=keep_copy)
+                return {**result, "status": "found", "source_page": page}
             if chat.path is not None:
                 try:
                     return {**result, "status": "found", "source_page": read(chat.path)}
